@@ -34,8 +34,9 @@ function doGet(e) {
       const headers = values[0].map(v => norm(v));
       const ixDate = headers.indexOf(norm('Data partenza'));
       const ixHouse = headers.indexOf(norm('casa di...'));
+      const ixGuests = headers.indexOf(norm('ospiti'));
       const ixCleaner = headers.indexOf(norm('cleaner'));
-      if ([ixDate, ixHouse, ixCleaner].some(i => i < 0)) throw new Error('Intestazioni richieste non trovate');
+      if ([ixDate, ixHouse, ixGuests, ixCleaner].some(i => i < 0)) throw new Error('Intestazioni richieste non trovate');
       const today = new Date();
       const start = new Date(Utilities.formatDate(today, TIMEZONE, 'yyyy-MM-dd') + 'T00:00:00');
       const end = new Date(start); end.setDate(end.getDate() + 29);
@@ -47,7 +48,9 @@ function doGet(e) {
         if (!d || d < start || d > end) continue;
         const house = String(row[ixHouse] || '').trim();
         if (!house) continue;
-        tasks.push({ date: Utilities.formatDate(d, TIMEZONE, 'yyyy-MM-dd'), house: house });
+        const guests = row[ixGuests];
+        tasks.push({ date: Utilities.formatDate(d, TIMEZONE, 'yyyy-MM-dd'), house: house,
+          guests: guests === '' || guests == null ? '?' : String(guests).replace(/\\.0$/, '') });
       }
       tasks.sort((a,b) => a.date.localeCompare(b.date) || a.house.localeCompare(b.house));
       payload = { ok: true, name: staff.name, tasks: tasks,
