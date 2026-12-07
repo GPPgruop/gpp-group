@@ -45,17 +45,67 @@ let selected=new Date(); selected.setHours(12,0,0,0);
 const fmtDate=d=>`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
 const pretty=d=>new Intl.DateTimeFormat('it-IT',{weekday:'long',day:'numeric',month:'long',year:'numeric'}).format(d).replace(/^./,c=>c.toUpperCase());
 const norm=s=>String(s??'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^a-z0-9]/g,'');
-const aliases={guest:['ospite','nomeospite','guest','cliente','nominativo'],arrival:['arrivo','dataarrivo','checkin','checkindata'],departure:['partenza','datapartenza','checkout','checkoutdata'],house:['alloggio','struttura','appartamento','casa','immobile'],cleaner:['addetta','addettapulizie','pulizie','cleaner','pulitrice'],people:['persone','numeropersone','ospiti','adulti','numospiti']};
+const aliases={guest:['ospite','ospiti','nomeospite','guest','cliente','nominativo'],arrival:['arrivo','dataarrivo','checkin','checkindata'],departure:['partenza','datapartenza','checkout','checkoutdata'],house:['alloggio','struttura','appartamento','casa','immobile'],cleaner:['addetta','addettapulizie','pulizie','cleaner','pulitrice'],people:['persone','numeropersone','adulti','numospiti']};
 function dateValue(v){if(v==null||v==='')return ''; if(typeof v==='string'){let s=v.trim();let m=s.match(/^(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{2,4})$/);if(m){let y=+m[3];if(y<100)y+=2000;return `${y}-${String(+m[2]).padStart(2,'0')}-${String(+m[1]).padStart(2,'0')}`;} if(/^\d{4}-\d\d-\d\d/.test(s))return s.slice(0,10);}
  if(typeof v==='object'&&v.v!=null)v=v.v;
  if(typeof v==='number'&&v>20000){let d=new Date(Date.UTC(1899,11,30)+v*86400000);return `${d.getUTCFullYear()}-${String(d.getUTCMonth()+1).padStart(2,'0')}-${String(d.getUTCDate()).padStart(2,'0')}`;}
  let d=new Date(v);return isNaN(d)?'':fmtDate(d);
 }
-function fromAppsScript(resp){if(!resp||resp.ok!==true)throw Error(resp?.errore||'Risposta non valida da Apps Script');const heads=(resp.intestazioni||[]).map(norm);const find=(tests)=>heads.findIndex(h=>tests.some(t=>h===norm(t)||h.startsWith(norm(t))));const idx={guest:find(['nome','ospite','guest','cliente','nominativo']),arrival:find(['data arrivo','arrivo','checkin']),departure:find(['data partenza','partenza','checkout']),house:find(['casa','alloggio','struttura','appartamento','immobile']),cleaner:find(['cleaner','addetta','pulizie']),people:find(['ospiti','persone','adulti','numospiti'])};if(idx.guest<0||idx.arrival<0||idx.departure<0||idx.house<0)throw Error('Colonne necessarie non trovate. Intestazioni lette: '+(resp.intestazioni||[]).join(' | '));const out=[];for(const row of (resp.righe||[])){const get=k=>idx[k]>=0?(row[idx[k]]??''):'';const guest=String(get('guest')).trim(),house=String(get('house')).trim().toUpperCase(),arrival=dateValue(get('arrival')),departure=dateValue(get('departure'));if(!guest||!house||!arrival||!departure)continue;out.push({guest,house,arrival,departure,cleaner:String(get('cleaner')||'').trim(),people:String(get('people')||'').trim()});}if(!out.length)throw Error('Nessuna prenotazione valida trovata nel foglio');return out;}
+function fromGviz(resp){
+ if(!resp || !resp.table) throw Error(resp?.errors?.[0]?.detailed_message || 'Risposta Google Sheets non valida');
+ const cols=resp.table.cols||[], rows=resp.table.rows||[];
+ const heads=cols.map(c=>norm(c.label||c.id||''));
+ const find=key=>heads.findIndex(h=>aliases[key].some(a=>h===norm(a)||h.includes(norm(a))));
+ const idx={guest:find('guest'),arrival:find('arrival'),departure:find('departure'),house:find('house'),cleaner:find('cleaner'),people:find('people')};
+ if(idx.guest<0||idx.arrival<0||idx.departure<0||idx.house<0)
+   throw Error('Colonne necessarie non trovate nel foglio. Intestazioni: '+heads.join(' | '));
+ const out=[];
+ for(const row of rows){
+   const cells=row.c||[];
+   const get=k=>{
+     if(idx[k]<0)return '';
+     const cell=cells[idx[k]];
+     if(!cell)return '';
+     return cell.f!=null?cell.f:(cell.v!=null?cell.v:'');
+   };
+   const guest=String(get('guest')).trim();
+   const house=String(get('house')).trim().toUpperCase();
+   const arrival=dateValue(get('arrival')), departure=dateValue(get('departure'));
+   if(!guest||!house||!arrival||!departure)continue;
+   out.push({guest,house,arrival,departure,cleaner:String(get('cleaner')||'').trim(),people:String(get('people')||'').trim()});
+ }
+ if(!out.length)throw Error('Google Sheets ha risposto, ma non risultano prenotazioni valide. Controlla le intestazioni e i dati.');
+ return out;
+}
 function setSync(msg,ok=false){const el=document.getElementById('sync');if(el){el.textContent=msg;el.style.color=ok?'#28752b':'#777';}}
-function loadGoogleSheet(){return new Promise((resolve,reject)=>{let done=false;const sc=document.createElement('script');const timer=setTimeout(()=>finish(reject,new Error('Apps Script non ha risposto entro 20 secondi.')),20000);const finish=(fn,v)=>{if(done)return;done=true;clearTimeout(timer);sc.remove();try{delete window.gppAppCallback;}catch(e){}fn(v);};window.gppAppCallback=resp=>{try{finish(resolve,fromAppsScript(resp));}catch(e){finish(reject,e);}};sc.onerror=()=>finish(reject,new Error('Impossibile raggiungere il collegamento Apps Script.'));sc.src='https://script.google.com/macros/s/AKfycbwU7BoSR6QEw4q6XVyVJuhUCdHqNBzWs7sc7XaXZdlT4wk3FNyPdLgHm2Oit-FTJsn-/exec?callback=gppAppCallback&_='+Date.now();document.head.appendChild(sc);});}
+function loadGoogleSheet(){
+ return new Promise((resolve,reject)=>{
+   let done=false;
+   const script=document.createElement('script');
+   const finish=(fn,value)=>{
+     if(done)return;
+     done=true;
+     clearTimeout(timer);
+     script.remove();
+     try{delete window.gppGvizCallback;}catch(e){}
+     fn(value);
+   };
+   window.gppGvizCallback=resp=>{
+     try{finish(resolve,fromGviz(resp));}
+     catch(err){finish(reject,err);}
+   };
+   script.onerror=()=>finish(reject,new Error('Google Sheets non è accessibile: verifica che il foglio sia condiviso in lettura tramite link.'));
+   const timer=setTimeout(()=>finish(reject,new Error('Google Sheets non ha risposto entro 20 secondi.')),20000);
+   const query='https://docs.google.com/spreadsheets/d/'+SHEET_ID+
+     '/gviz/tq?gid='+SHEET_GID+
+     '&tqx='+encodeURIComponent('out:json;responseHandler:gppGvizCallback')+
+     '&_='+Date.now();
+   script.src=query;
+   document.head.appendChild(script);
+ });
+}
 let syncInProgress=false;
-async function syncSheet(){if(syncInProgress)return;syncInProgress=true;setSync('Collegamento al foglio Google in corso…');try{let fresh=await loadGoogleSheet();bookings=fresh;try{localStorage.setItem('gpp_diario_cache',JSON.stringify(fresh));}catch(e){}setSync(`Dati aggiornati da Google Sheets · ${fresh.length} prenotazioni`,true);render();}catch(e){let cached=null;try{cached=JSON.parse(localStorage.getItem('gpp_diario_cache')||'null')}catch(x){}if(cached?.length)bookings=cached;setSync((cached?.length?'Google non raggiungibile: visualizzati gli ultimi dati salvati.':'Foglio non raggiungibile: visualizzati i dati inclusi nell’app.')+' Dettaglio: '+(e?.message||'errore sconosciuto')+'. Riprovo automaticamente.');render();}finally{syncInProgress=false;}}
+async function syncSheet(){if(syncInProgress)return;syncInProgress=true;setSync('Collegamento al foglio Google in corso…');try{let fresh=await loadGoogleSheet();bookings=fresh;try{localStorage.setItem('gpp_diario_cache',JSON.stringify(fresh));}catch(e){}setSync(`Dati aggiornati da Google Sheets · ${fresh.length} prenotazioni`,true);render();}catch(e){let cached=null;try{cached=JSON.parse(localStorage.getItem('gpp_diario_cache')||'null')}catch(x){}if(cached?.length)bookings=cached;setSync((cached?.length?'Google non raggiungibile: visualizzati gli ultimi dati salvati.':'Google Sheets non raggiungibile: visualizzati i dati inclusi nell’app.')+' Dettaglio: '+(e?.message||'errore sconosciuto')+'. Riprovo automaticamente.');render();}finally{syncInProgress=false;}}
 function render(){const day=fmtDate(selected);document.getElementById('dateLabel').textContent=pretty(selected);let outs=0,ins=0,occupied=0;let departures=[],cleanings=[],arrivals=[],stays=[];
  houses.forEach(h=>{const bs=bookings.filter(b=>String(b.house).toUpperCase().trim()===h);const dep=bs.filter(b=>b.departure===day),arr=bs.filter(b=>b.arrival===day),stay=bs.filter(b=>b.arrival<day&&b.departure>day);if(dep.length)outs++;if(arr.length)ins++;if(stay.length)occupied++;dep.forEach(b=>{departures.push({h,b});if(b.cleaner&&b.cleaner!=='//')cleanings.push({h,b});});arr.forEach(b=>arrivals.push({h,b}));stay.forEach(b=>stays.push({h,b}));});
  document.getElementById('nOut').textContent=outs;document.getElementById('nIn').textContent=ins;document.getElementById('nOcc').textContent=occupied;
